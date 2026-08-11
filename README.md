@@ -136,8 +136,7 @@ All parameters are centralized in `configs/default.yaml`:
 
 MIT
 
-## 🤝 Contributors
-
-Contributions, issues, and feature requests are welcome! Feel free to check the issues page or submit a pull request.
-
-- **HALO Team** — Core Development & Architecture
+## Contributors
+<a href="https://github.com/Nithin-Denny/Halo-Intrusion_Detection/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=Nithin-Denny/Halo-Intrusion_Detection" />
+</a>
