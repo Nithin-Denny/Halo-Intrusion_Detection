@@ -135,3 +135,9 @@ All parameters are centralized in `configs/default.yaml`:
 ## 📜 License
 
 MIT
+
+## 🤝 Contributors
+
+Contributions, issues, and feature requests are welcome! Feel free to check the issues page or submit a pull request.
+
+- **HALO Team** — Core Development & Architecture
