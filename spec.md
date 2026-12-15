@@ -1,0 +1,390 @@
+# HALO: Implementation Spec for Claude Code
+
+> **How to use this file.** Put it in the repo root as `plan.md` and add one line to `CLAUDE.md`: "Read SPEC.md before any task. Follow its coding rules and work only on the task you are given." Each task in section 7 is sized to be one Claude Code session or one pull request.
+>
+> **Sources.** The HALO project presentation (HALO (4).pdf), the three plan documents (Feature Catalog, Execution Plan, Review/Risks/Metrics, 10 Dec 2026). Items marked *(inferred)* are not in those documents and are suggestions; change them freely.
+
+---
+
+## 1. Project overview
+
+**HALO** is a privacy-preserving Network Intrusion Detection System built on peer-to-peer asynchronous federated learning. Organizations collaboratively train a threat model without sharing raw traffic (DPDP Act 2023, GDPR). Only model weight deltas leave a machine.
+
+**Core idea**
+
+1. Each peer (one "organization") runs a **hybrid local model**: an **LSTM** classifies known attacks from flow sequences, and an **Autoencoder** trained on benign traffic flags zero-day anomalies by reconstruction error.
+2. The two outputs are **fused** into one risk score (0 to 1) and a severity (Low, Medium, High).
+3. Peers train locally and exchange version-tagged weight deltas directly with each other. There is **no central server**. Each peer aggregates what it receives with **Krum** (rejects poisoned updates), then **FedSVD** (corrects stale updates from slow peers).
+4. Every alert carries an **XAI explanation** (Captum Integrated Gradients, AE per-feature error, SHAP) rendered as a plain-language sentence.
+5. Alerts and federation health flow through a **FastAPI** backend to a **Streamlit** Threat Intelligence Hub and a mock **SIEM webhook**.
+
+**Team and workstreams**
+
+| Member | Workstream | Features |
+|---|---|---|
+| Ashly T K | Data and explainability | F01, F02, F06, F10, docs |
+| Nithin Denny | Hybrid model | F03, F04, F05, F14 (F15 in buffer) |
+| Gautham Menon | P2P infrastructure and API | F07, F11, F13 (F16 in buffer) |
+| Divya Jayadevan | Robust aggregation and dashboard | F08, F09, F12, F14, docs (F16 in buffer) |
+
+**Constraints**
+
+- Budget: 0. Platform: **Windows** laptops (4 physical machines, 8 GB RAM assumed). Heavy training, sweeps and pruning masks run on Google Colab.
+
+**Scope for v1.0**
+
+| In (Must/Should) | Buffer window | Later | Not this cycle |
+|---|---|---|---|
+| F01–F12, F14, F13 | F15 pruning, then F16 SAC | F17 ToN-IoT, F18 raw-byte input | F19 real SIEM, F20 live packet capture |
+
+Traffic is **replayed** from CIC-IDS2017 rows, not captured live.
+
+---
+
+## 2. Tech stack
+
+| Layer | Choice | Notes |
+|---|---|---|
+| Language | Python 3.11 | One venv per laptop |
+| Deep learning | PyTorch (CPU on laptops, GPU on Colab) | LSTM + Autoencoder |
+| Data | pandas, pyarrow (Parquet), NumPy, scikit-learn | Scaler fit on train only |
+| Partitioning | `flwr-datasets` `DirichletPartitioner` | Flower is used **only** for partitioning and an optional single-machine baseline. Its server/client runtime is central, so it is not used for the P2P layer. |
+| Aggregation maths | NumPy / SciPy | Custom Krum and FedSVD |
+| P2P transport | FastAPI + uvicorn (server side), httpx (client side), HTTPS with self-signed certs | Decision D1 recommends REST over gRPC |
+| Backend API | FastAPI + Pydantic v2 | Alerts, telemetry, peers, model metadata, webhooks |
+| XAI | Captum (Integrated Gradients), SHAP | SHAP on demand with a small background set |
+| Dashboard | Streamlit | Polls the FastAPI backend |
+| Testing | pytest | Run before every merge |
+| Datasets | CIC-IDS2017 GeneratedLabelledFlows CSVs (primary); ToN-IoT later | GeneratedLabelledFlows keeps Flow ID, IPs and timestamps, needed for the 5-tuple split and sequences |
+| Buffer-window only | PyTorch pruning utilities (custom zero-shot structured pruning), SAC additive secret sharing | F15, F16 |
+
+---
+
+## 3. Folder structure
+
+The layout is kept flat on purpose: **one Python file per area of work**, and each file has one main owner, so four people rarely edit the same file. The package name `halo` comes from the plan (`python -m halo.selftest`); the rest of the layout is *(inferred)*. Split a file only if it grows past about 500 lines.
+
+```
+halo/
+├── CLAUDE.md
+├── spec.md            
+├── README.md            
+├── DECISIONS.md         # decision log D1–D9 and any change to this spec
+├── requirements.txt     
+├── config.yaml          # every setting: paths, seeds, peers, model, FL, thresholds
+├── setup.ps1            # one-time Windows setup: venv, firewall rule, HTTPS certs
+├── reference/
+├── halo/
+│   ├── common.py        # shared Pydantic schemas (section 4), config loader, seeding
+│   ├── data.py          # F01 clean/split/window, F02 partitions, F06 replay      (Ashly)
+│   ├── xai.py           # F10 attributions + plain-language sentence             (Ashly)
+│   ├── model.py         # F03 LSTM, F04 Autoencoder, F05 fusion, train, predict  (Nithin)
+│   ├── evaluate.py      # F14 experiments, metrics, result CSVs and plots        (Nithin + Divya)
+│   ├── aggregation.py   # F08 FedSVD, F09 Krum, version history, aggregate()     (Divya)
+│   ├── dashboard.py     # F12 Streamlit Threat Intelligence Hub                  (Divya)
+│   ├── peer.py          # F07 peer service, async loop, attacker mode            (Gautham)
+│   ├── api.py           # F11 backend API + webhook dispatch                     (Gautham)
+│   ├── mock_siem.py     # F13 stand-in SIEM that receives alerts                 (Gautham)
+│   └── selftest.py      # quick check that a laptop is set up correctly
+├── tests/
+│   ├── test_data.py         # leakage, no NaN/Inf, partitions
+│   ├── test_model.py        # predict() shape, state_dict round-trip
+│   ├── test_aggregation.py  # FedSVD maths, Krum outlier test
+│   └── test_common.py       # schema validation
+└── notebooks/           # Colab notebooks: baselines, sweeps, pruning (F15)
+```
+
+Created at run time and git-ignored (not part of the code): `data/` (raw CSVs, processed Parquet, peer shards), `certs/`, `logs/`, `results/`.
+
+## 4. Data models
+
+There is **no database** in the plan. State lives in files (Parquet, JSON, `.pt`) and in memory inside the FastAPI processes. *(Inferred)* The backend keeps alerts and telemetry in bounded in-memory stores and appends every alert to `logs/alerts.jsonl` so that a restart or the report can replay them. Add SQLite only if that proves insufficient, and record it in `DECISIONS.md`.
+
+All network payloads are Pydantic models in `halo/common.py`. Every schema carries `schema_version`. Field names below come from the plan where it gives them; the rest are *(inferred)*.
+
+### 4.1 Feature schema (`data/processed/feature_schema.json`, F01)
+
+```json
+{
+  "schema_version": "1.0",
+  "feature_columns": ["Flow Duration", "Total Fwd Packets", "..."],
+  "dropped_columns": ["Flow ID", "Source IP", "Source Port", "Destination IP", "Destination Port", "Timestamp"],
+  "scaler": {"type": "standard", "mean": [], "scale": []},
+  "label_map": {"BENIGN": 0, "DDoS": 1, "...": 2},
+  "window": {"group_by": "Source IP", "length": 10, "order_by": "Timestamp"},
+  "held_out_family": "Web Attack"
+}
+```
+
+Window settings follow decision D2 (recommended: group by source IP, time order, length 10). The held-out family follows D5.
+
+### 4.2 Datasets on disk
+
+| File | Content |
+|---|---|
+| `data/processed/{train,val,test}.parquet` | float32 scaled features + `label` + identifier columns kept only for splitting/sequencing |
+| `data/partitions/alpha_{0.5,100}/peer_XX.parquet` | One shard per peer, fixed seed |
+| `data/partitions/alpha_*/class_distribution.csv` | Per-peer class counts (and a heatmap PNG) |
+
+### 4.3 Model update message (`DeltaMessage`, F07)
+
+```python
+class DeltaMessage(BaseModel):
+    schema_version: str = "1.0"
+    peer_id: str                 # e.g. "peer_03"
+    base_version: int            # global version the delta was trained from
+    n_samples: int               # local samples used
+    delta: bytes                 # serialized state_dict difference (torch.save → bytes)
+    sent_at: datetime
+```
+
+Only this message and telemetry cross the network. Raw flows never do.
+
+### 4.4 Global model state (per peer, in memory)
+
+```python
+class GlobalState:
+    version: int
+    weights: dict[str, torch.Tensor]
+    history: RingBuffer[(version, flat_weights)]   # for FedSVD drift Δω
+    buffer: list[DeltaMessage]                     # flushed per D4: k=5 deltas or T=30 s
+```
+
+### 4.5 Detection result (`FusedResult`, F05)
+
+```python
+class FusedResult(BaseModel):
+    risk_score: float            # 0–1
+    severity: Literal["Low", "Medium", "High"]
+    lstm_class: str
+    lstm_prob: float
+    ae_error: float              # normalized reconstruction error
+```
+
+### 4.6 Alert (`Alert`, F10/F11)
+
+```python
+class FeatureContribution(BaseModel):
+    feature: str
+    contribution: float          # signed
+
+class Alert(BaseModel):
+    schema_version: str = "1.0"
+    alert_id: UUID
+    peer_id: str
+    timestamp: datetime
+    result: FusedResult
+    top_features: list[FeatureContribution]   # exactly 3
+    explanation: str                          # one plain-language sentence
+    model_version: int
+```
+
+### 4.7 Peer telemetry (`PeerTelemetry`, F07/F12)
+
+```python
+class PeerTelemetry(BaseModel):
+    peer_id: str
+    status: Literal["online", "offline"]
+    model_version: int
+    staleness: int               # versions behind the newest seen
+    last_heartbeat: datetime
+    krum_rejections: list[str]   # sender peer_ids rejected in the last aggregation
+    val_accuracy: float | None
+    val_loss: float | None
+```
+
+### 4.8 Experiment result row (F14)
+
+`results/<experiment>.csv` columns: `experiment, setting, seed, accuracy, macro_f1, detection_rate, fpr, notes`, plus one PNG plot per experiment.
+
+### 4.9 API endpoints (F11)
+
+| Method | Path | Body / returns |
+|---|---|---|
+| POST | `/alerts` | `Alert` → stored, High alerts dispatched to webhook |
+| GET | `/alerts?severity=&peer_id=&since=` | `list[Alert]` |
+| POST | `/telemetry` | `PeerTelemetry` |
+| GET | `/peers` | `list[PeerTelemetry]` |
+| GET | `/model/meta` | per-peer version, accuracy/loss history |
+
+Peer service (each peer process, F07): `GET /health`, `POST /delta` (`DeltaMessage`), `GET /model` (current global weights for rejoin resync).
+
+---
+
+## 5. Key algorithms (reference for implementers)
+
+**Krum (F09).** For n buffered deltas and f assumed attackers, score each delta by the sum of squared Euclidean distances to its n−f−2 nearest neighbours. Keep the lowest-scored delta(s). Requires n ≥ 2f+3, so the system runs **8 peers (2 per laptop), f = 1** (decision D3). Log rejected sender IDs.
+
+**FedSVD (F08).** For a delta Δw_k trained from version v, compute the global drift Δω = ω_now − ω_v from the version history. Remove the component of Δw_k parallel to Δω and apply only the orthogonal part o_k with step η: ω ← ω + η·o_k. Order inside `aggregate()`: Krum first, then FedSVD.
+
+**Fusion (F05).** Weighted sum of LSTM attack probability and normalized AE error → `risk_score`. The weight and the Low/Medium/High thresholds come from a grid search on the validation set (decision D6) and are stored in config, never hard-coded.
+
+**XAI (F10).** Captum IG for the LSTM path (fast, live), AE per-feature reconstruction error, SHAP on demand or in the background with a small background set. Top 3 signed features go into a sentence template.
+
+**SAC (F16, buffer window).** Additive secret sharing of each delta across peers so only the average is revealed. It cannot run together with Krum, so it is a separate "private mode" with Krum off (decision D8).
+
+**Zero-shot structured pruning (F15, buffer window).** One structured mask computed at initialization on Colab without client data, removing whole LSTM hidden units and AE neurons. Raise sparsity until accuracy would fall below 92%, then ship the mask to all peers before FL starts.
+
+---
+
+## 6. Coding rules
+
+**General**
+
+1. Python 3.11, type hints on every public function, docstrings on modules and public functions.
+2. Format with `black` and lint with `ruff` *(inferred)*. Keep functions small and pure where possible, especially in `aggregation.py` and the fusion code in `model.py`.
+3. No hard-coded paths, ports, seeds, thresholds or hyperparameters. Everything comes from `config.yaml`, loaded through `halo/common.py`.
+4. Set seeds (Python, NumPy, PyTorch) from config for every run. Every experiment must be reproducible from one config file.
+
+**Contracts**
+
+5. `halo/common.py` is the single source of truth for every payload. Do not change a schema after the Week 1 freeze without bumping `schema_version` and noting it in `DECISIONS.md`.
+6. Models expose one `predict()` interface and serialize through `state_dict` only.
+
+**Privacy and security**
+
+7. Raw flow data must never be sent over the network or logged outside `data/`. Only `DeltaMessage`, telemetry and alerts cross process boundaries.
+8. Peer-to-peer traffic uses HTTPS with the self-signed certs in `certs/`. Never commit certs, datasets, model weights or results.
+
+**Windows**
+
+9. Use `pathlib` for all paths. No shell-specific commands in Python. Windows setup lives in `setup.ps1`.
+10. Keep memory under 8 GB RAM: float32, Parquet, per-class capping, and each peer loads only its own shard.
+11. Laptops run CPU-only PyTorch. Anything that needs a GPU lives in `notebooks/` for Colab and checkpoints to Drive.
+
+**Data correctness**
+
+12. Fit the scaler on train only. No 5-tuple may appear in both train and test, enforced by a test.
+13. Identifier columns (Flow ID, IPs, ports, timestamp) never enter model features.
+
+**Testing and workflow**
+
+14. Each area has one pytest file under `tests/` (section 3). Required tests: FedSVD maths, Krum outlier selection, data leakage, schema validation, serialization round-trip.
+15. Run `pytest` locally before every merge. Unit tests must pass 100% at release.
+16. One task per branch and per pull request. Commit messages name the feature ID (for example `F08: add FedSVD projection`).
+17. Use logging (`logging` module), not `print`. Log Krum rejections with sender ID.
+18. Record every decision (D1–D9) and any deviation from this spec in `DECISIONS.md`.
+19. Keep the flat layout in section 3. Do not add files or folders unless a file passes about 500 lines, and record any new file in `DECISIONS.md`.
+
+---
+
+## 7. Step-by-step task breakdown
+
+Each step lists its owner, feature ID, estimate in person-days (pd) and a "done when" check taken from the acceptance criteria. Owners: A = Ashly, N = Nithin, G = Gautham, D = Divya.
+
+### Week 1 · 10–16 Dec · Foundations and contracts
+
+| # | Task | Owner | Est. | Done when |
+|---|---|---|---|---|
+| 1.1 | Create repo with the layout in section 3: `CLAUDE.md`, `README.md`, `DECISIONS.md`, `requirements.txt`, `config.yaml`, `setup.ps1`, `.gitignore`, empty `halo/` files | All | 0.25 | Fresh clone installs on all 4 Windows laptops |
+| 1.2 | Write `halo/common.py`: feature schema, `DeltaMessage`, state_dict format, `Alert`, config loader | G (lead) | in 1.1 | All four members sign off; schema tests pass |
+| 1.3 | F01 part 1: load GeneratedLabelledFlows CSVs, strip column names, drop NaN/Inf, duplicates, constant columns, map labels, fit scaler on train, 5-tuple-aware split | A | 1.5 | Parquet + `feature_schema.json` produced; zero NaN/Inf |
+| 1.4 | F03 part 1: LSTM module, training loop, `predict()`; propose windowing (D2) | N | 1.5 | Trains on real samples; 1 epoch on Colab logged |
+| 1.5 | F07 part 1: FastAPI peer service (`/health`, `/delta`, `/model`), delta serialization, exchange between 2 processes, then 2 laptops; firewall script; HTTPS certs | G | 1.5 | 2 laptops exchange a delta over the team hotspot |
+| 1.6 | F08: FedSVD projection + unit tests. F09: Krum + unit tests. Version ring buffer. `aggregate(buffer, global, history)` interface | D | 1.5 | Parallel → 0, orthogonal unchanged, random within 1e-6; Krum ignores a ×10 outlier among 8 |
+| 1.7 | `halo/selftest.py`: imports, config load, schema round-trip, tiny forward pass | G | in 1.1 | Passes on all 4 laptops |
+
+Decisions to lock: D1 (transport), D2 (windowing), D3 (8 peers, f = 1), D9 (team hotspot/router).
+
+### Week 2 · 17–23 Dec · Hybrid model and P2P loop
+
+| # | Task | Owner | Est. | Done when |
+|---|---|---|---|---|
+| 2.1 | F01 part 2: sequence windows per D2, per-class capping, leakage test | A | 1.0 | 5-tuple leakage test passes; class counts reported; runs on 8 GB laptop |
+| 2.2 | F02: Dirichlet partitions for 8 peers, α = 0.5 and α = 100, class heatmap | A | 1.0 | Each shard loads on its own; heatmap exported |
+| 2.3 | F03 part 2: centralized LSTM baseline | N | 1.0 | Baseline metrics recorded; ≥ 500 windows/s on CPU |
+| 2.4 | F04 part 1: Autoencoder on benign only, threshold from validation percentile | N | 1.0 | Returns per-feature error vector |
+| 2.5 | F07 part 2: async loop (train → broadcast with `base_version` → receive → buffer → aggregate), 8 peers on localhost | G | 2.0 | 10+ versions with rising accuracy on every peer |
+| 2.6 | F08 integration into peer aggregate step; F09 buffered-Krum policy (D4: k = 5 or T = 30 s) | D | 1.5 | Aggregation runs inside the loop with logs |
+
+Decisions to lock: D4 (Krum buffer), D5 (held-out zero-day family).
+
+### Week 3 · 24–30 Dec · Fusion, robustness, 4 laptops
+
+| # | Task | Owner | Est. | Done when |
+|---|---|---|---|---|
+| 3.1 | F04 part 2: held-out-family zero-day test | N | 1.0 | Share of held-out attacks flagged is reported |
+| 3.2 | F05 part 1: fusion weight + threshold grid search on validation (D6) | N | 1.0 | Fused FPR lower than AE alone at equal or higher detection |
+| 3.3 | F07 part 3: deploy 2 peers per laptop on 4 laptops, heartbeat telemetry, drop and rejoin with `/model` resync | G | 1.5 | 20 async versions with no crash; killing a peer doesn't stop others |
+| 3.4 | F09: Krum in the P2P step + malicious-peer mode (label flip, scaled noise) | D | 1.0 | Malicious peer rejected ≥ 90% of the time |
+| 3.5 | F12 part 1: Streamlit skeleton and layout with mock data | D | 0.5 | Four panels render |
+| 3.6 | F06: replay streamer (configurable flows/s, pause/resume) + local inference hook | A | 1.0 | Each window → `FusedResult` within 1 s on CPU |
+| 3.7 | F10 part 1: Captum IG on the LSTM | A | 0.5 | Attributions for one window |
+
+Mid-point review Wed 30 Dec: FL model within 5 points of centralized; a Krum rejection visible in logs.
+
+### Week 4 · 31 Dec – 6 Jan · Detection to alert (MVP)
+
+| # | Task | Owner | Est. | Done when |
+|---|---|---|---|---|
+| 4.1 | F11: backend with `/alerts`, `/telemetry`, `/peers`, `/model/meta`, Pydantic validation, OpenAPI page | G | 2.0 | Handles 50 alerts/s without dropping |
+| 4.2 | F10 part 2: AE per-feature error + SHAP, sentence template, top 3 features in every alert | A | 2.0 | 100% of alerts carry top 3 + sentence; ≤ 1 s per alert |
+| 4.3 | F12 part 2: live alerts panel (filter by severity/peer) and peer health panel | D | 1.5 | New alert visible in ≤ 2 s; health shows version, staleness, rejections |
+| 4.4 | F05 part 2: wire fusion into F06 replay → POST `/alerts` | N | 1.0 | End-to-end alert from replay |
+| 4.5 | F14 part 1: evaluation harness (config, seeds), centralized vs FL, IID vs non-IID | N | 1.0 | CSV + plot per experiment |
+
+MVP acceptance Wed 6 Jan (D7 go/no-go): High alert on the dashboard ≤ 2 s after replay, with explanation, on 4 laptops.
+
+### Week 5 · 7–13 Jan · Evaluation and completion
+
+| # | Task | Owner | Est. | Done when |
+|---|---|---|---|---|
+| 5.1 | F07: straggler injection (3x latency), reconnect hardening | G | 1.0 | FedSVD ≥ naive async under a straggler |
+| 5.2 | F13: mock SIEM listener, 3 retries, delivery logging | G | 1.0 | Every High alert arrives in ≤ 2 s and validates |
+| 5.3 | F12 part 3: XAI widget (click alert → bar chart + sentence), convergence plots | D | 1.0 | All four panels live |
+| 5.4 | F14: Krum-under-attack and FedSVD-vs-naive experiments | D | 1.0 | Results CSV + plots |
+| 5.5 | F14: zero-day held-out experiment, fusion ablation, results tables | N | 1.0 | Every product metric in section 8 has a measured value |
+| 5.6 | F10: XAI sanity check (mask top 3 vs random 3), global importance chart | A | 0.5 | Masking top 3 changes risk more than random |
+| 5.7 | Docs: architecture and setup guide draft | A | 0.75 | Draft sections in `README.md` |
+
+Feature freeze Wed 13 Jan. No open P1 bugs.
+
+### Week 6 · 14–21 Jan · Hardening and release
+
+| # | Task | Owner | Est. |
+|---|---|---|---|
+| 6.1 | Bug bash on 4 laptops (14 Jan), fix P1/P2 bugs only, no new features | All | 0.5 each |
+| 6.2 | README, Windows setup (venv, firewall, certs, hotspot), as-built diagrams, results report, demo script | A, D | 0.5, 1.25 |
+| 6.3 | Three dress rehearsals from a clean clone on different laptops (16, 19, 20 Jan) | All | in 6.1 |
+| 6.4 | Tag v1.0, archive weights and results (21 Jan) | G | in 6.1 |
+
+Done when: 3/3 rehearsals clean, fresh-laptop setup ≤ 30 min from the README, v1.0 tag pushed.
+
+### Buffer window · 22 Jan – 2 Feb
+
+Absorb slippage first, then in order:
+
+1. **F15 pruning** (N): Colab sparsity sweep 0–90% in steps of 10, report accuracy, parameter count and CPU latency; keep the highest sparsity with accuracy ≥ 92%; pruned models train under P2P FL with no peer code changes.
+2. **F16 SAC private mode** (G + D, per D8): secure average equals plaintext average within 1e-5; no single peer reconstructs another's delta; overhead per round reported.
+3. **F17 ToN-IoT** if time remains.
+
+Final deliverable frozen Fri 29 Jan.
+
+---
+
+## 8. Success metrics (targets for F14)
+
+| Metric | Target |
+|---|---|
+| Federated hybrid multi-class accuracy | ≥ 95% |
+| Attack detection rate (binary recall) | ≥ 95% |
+| False-positive rate | ≤ 2% |
+| FL vs centralized accuracy gap | ≤ 3 points |
+| Zero-day held-out family flagged | ≥ 70% |
+| Accuracy drop with 1 malicious peer of 8 (Krum) | ≤ 2 points, and smaller than plain averaging |
+| FedSVD vs naive async with 3x straggler | Higher or equal final accuracy |
+| Alert latency, replay to dashboard | ≤ 2 s |
+| Alerts with explanation + top 3 features | 100% |
+| Raw data leaving a laptop | 0 bytes (payload inspection) |
+| Pruning (buffer) | Highest sparsity with accuracy ≥ 92% |
+
+---
+
+## 9. Open items
+
+| Item | Default until answered |
+|---|---|
+| Dataset replay acceptable instead of live capture? | Replay |
+| Does the 92% pruning floor mean multi-class or binary accuracy? | Multi-class on the CIC-IDS2017 test set |
+| Team hotspot/router for the 4-laptop LAN? | Phone hotspot (fallback: 8 peers on one laptop over localhost) |
+| Persistence beyond in-memory + JSONL? | Not needed unless a problem appears *(inferred)* |
