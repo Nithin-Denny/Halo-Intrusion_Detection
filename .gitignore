@@ -1,7 +1,13 @@
-# Data directories (raw datasets and processed outputs)
-data/raw/
-data/processed/
-data/results/
+# Runtime output, never committed (spec.md section 3)
+data/
+certs/
+logs/
+results/
+
+# Model weights
+*.pt
+*.pth
+*.ckpt
 
 # Python
 __pycache__/
@@ -12,10 +18,12 @@ __pycache__/
 dist/
 build/
 *.egg
+.pytest_cache/
+.ruff_cache/
 
 # Virtual environments
-venv/
 .venv/
+venv/
 env/
 
 # IDE
@@ -27,11 +35,6 @@ env/
 # OS
 .DS_Store
 Thumbs.db
-
-# Model checkpoints
-*.pt
-*.pth
-*.ckpt
 
 # Logs
 *.log

@@ -1,0 +1,119 @@
+# HALO configuration. Every setting lives here; nothing is hard-coded.
+#
+# null = placeholder, not chosen yet. A "D" number means the value waits on that
+# decision in DECISIONS.md. Values already filled in are stated in spec.md.
+
+paths:
+  raw_dir: data/raw
+  processed_dir: data/processed
+  partitions_dir: data/partitions
+  feature_schema: data/processed/feature_schema.json
+  certs_dir: certs
+  logs_dir: logs
+  results_dir: results
+
+seed: null
+
+data:
+  split:
+    train: null
+    val: null
+    test: null
+  per_class_cap: null
+  held_out_family: null      # D5
+  window:
+    group_by: null           # D2, recommended: Source IP
+    order_by: null           # D2, recommended: Timestamp
+    length: null             # D2, recommended: 10
+  partition_alphas: [0.5, 100]
+
+feature_selection:           # F01b
+  corr_threshold: 0.95
+  k: null                    # smallest passing value of k_candidates, chosen on Colab
+  k_candidates: [15, 20, 30, all]
+  mi_max_rows: 50000
+  mi_random_state: 42
+  local_top_n: 10
+  min_peers: 2
+
+model:
+  lstm:
+    hidden_size: null
+    num_layers: null
+    dropout: null
+  autoencoder:
+    hidden_sizes: null
+    latent_size: null
+    threshold_percentile: null
+  training:
+    batch_size: null
+    learning_rate: null
+    epochs: null
+
+fusion:                      # D6, from the validation grid search
+  lstm_weight: null
+  medium_threshold: null
+  high_threshold: null
+
+peers:
+  transport: null            # D1, recommended: REST
+  count: null                # D3, recommended: 8
+  per_laptop: null           # D3, recommended: 2
+  assumed_attackers: null    # D3, recommended: 1 (Krum f)
+  heartbeat_interval_s: null
+  addresses: []              # D9, one entry per peer: {id, host, port}
+
+tls:
+  cert_file: null
+  key_file: null
+
+federated:
+  local_epochs: null
+  step_size: null            # FedSVD eta
+  zero_drift_eps: 1.0e-12
+  history_size: null
+  max_staleness: null
+  buffer:                    # D4
+    k: null                  # recommended: 5
+    timeout_s: null          # recommended: 30
+    hard_cap_s: null         # recommended: 90
+
+simulation:                  # attacker and straggler experiments
+  malicious_peers: []
+  attack: null               # label_flip or scaled_noise
+  noise_scale: null
+  straggler_peers: []
+  straggler_latency_factor: 3
+
+replay:
+  flows_per_second: null
+
+xai:
+  top_features: 3
+  ig_steps: null
+  shap_background_size: null
+
+api:
+  host: null
+  port: null
+  max_stored_alerts: null
+  max_stored_telemetry: null
+  alerts_log: logs/alerts.jsonl
+
+webhook:
+  url: null
+  retries: 3
+  timeout_s: null
+
+mock_siem:
+  host: null
+  port: null
+
+dashboard:
+  poll_interval_s: null
+
+evaluation:
+  seeds: []
+
+logging:
+  level: INFO

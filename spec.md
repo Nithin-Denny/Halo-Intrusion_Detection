@@ -1,6 +1,6 @@
 # HALO: Implementation Spec for Claude Code
 
-> **How to use this file.** Put it in the repo root as `plan.md` and add one line to `CLAUDE.md`: "Read SPEC.md before any task. Follow its coding rules and work only on the task you are given." Each task in section 7 is sized to be one Claude Code session or one pull request.
+> **How to use this file.** Put it in the repo root as `spec.md` and add one line to `CLAUDE.md`: "Read spec.md before any task. Follow its coding rules and work only on the task you are given." Each task in section 7 is sized to be one Claude Code session or one pull request.
 >
 > **Sources.** The HALO project presentation (HALO (4).pdf), the three plan documents (Feature Catalog, Execution Plan, Review/Risks/Metrics, 10 Dec 2026). Items marked *(inferred)* are not in those documents and are suggestions; change them freely.
 
@@ -87,7 +87,7 @@ halo/
 │   ├── mock_siem.py     # F13 stand-in SIEM that receives alerts                 (Gautham)
 │   └── selftest.py      # quick check that a laptop is set up correctly
 ├── tests/
-│   ├── test_data.py         # leakage, no NaN/Inf, partitions
+│   ├── test_data.py         # leakage, no NaN/Inf, partitions, F01b determinism
 │   ├── test_model.py        # predict() shape, state_dict round-trip
 │   ├── test_aggregation.py  # FedSVD maths, Krum outlier test
 │   └── test_common.py       # schema validation
@@ -109,12 +109,18 @@ All network payloads are Pydantic models in `halo/common.py`. Every schema carri
   "schema_version": "1.0",
   "feature_columns": ["Flow Duration", "Total Fwd Packets", "..."],
   "dropped_columns": ["Flow ID", "Source IP", "Source Port", "Destination IP", "Destination Port", "Timestamp"],
-  "scaler": {"type": "standard", "mean": [], "scale": []},
+  "scaler": {"type": "standard", "method": "p2p_pooled_stats", "mean": [], "scale": []},
   "label_map": {"BENIGN": 0, "DDoS": 1, "...": 2},
   "window": {"group_by": "Source IP", "length": 10, "order_by": "Timestamp"},
-  "held_out_family": "Web Attack"
+  "held_out_family": "Web Attack",
+  "selected_features": ["..."],
+  "selection": {"method": "p2p_median_mi", "corr_threshold": 0.95, "k": 20, "hash": "sha256:..."}
 }
 ```
+
+`feature_columns` lists every feature left after cleaning; `selected_features` is the subset the models actually use (set by F01b). The schema **structure** freezes in Week 1; the values of `scaler`, `selected_features` and `selection` are filled in after F01b in Week 2.
+
+**P2P scaler.** The scaler is not fitted on pooled data. Each peer sends, per feature, its local count n, sum Σx and sum of squares Σx² (computed on its own training shard). Every peer combines them identically: mean = ΣΣx / Σn, var = ΣΣx² / Σn − mean². Only these aggregates cross the network, never rows.
 
 Window settings follow decision D2 (recommended: group by source IP, time order, length 10). The held-out family follows D5.
 
@@ -207,23 +213,43 @@ class PeerTelemetry(BaseModel):
 | GET | `/peers` | `list[PeerTelemetry]` |
 | GET | `/model/meta` | per-peer version, accuracy/loss history |
 
-Peer service (each peer process, F07): `GET /health`, `POST /delta` (`DeltaMessage`), `GET /model` (current global weights for rejoin resync).
+Peer service (each peer process, F07): `GET /health`, `POST /delta` (`DeltaMessage`), `GET /model` (current global weights for rejoin resync), `POST /feature-scores` (`FeatureScoreMessage`, F01b).
+
+### 4.10 Feature agreement message (`FeatureScoreMessage`, F01b)
+
+```python
+class FeatureScoreMessage(BaseModel):
+    schema_version: str = "1.0"
+    peer_id: str
+    scores: dict[str, float]               # local mutual-information score per feature
+    stats: dict[str, tuple[int, float, float]]  # per feature: (n, sum, sum_sq) for the P2P scaler
+    selection_hash: str | None = None      # sent in the confirmation round
+```
 
 ---
 
 ## 5. Key algorithms (reference for implementers)
+**Krum (F09).** For n buffered deltas and f assumed attackers, score each delta by the sum of squared Euclidean distances to its n−f−2 nearest neighbours. Keep the lowest-scored delta(s). Krum needs n ≥ 2f+3 deltas **in the buffer at the moment `aggregate()` runs**, not just 2f+3 peers in the network. The system runs **8 peers (2 per laptop), f = 1** (decision D3), so the buffer must hold **n ≥ 5** deltas. Buffer policy (D4): flush at k = 5 deltas. If the T = 30 s timeout fires with fewer than 5, keep waiting until 5 arrive (hard cap 90 s). If it is still under 5 at the cap, skip Krum for that round, use plain averaging and log a `krum_skipped` warning. Log rejected sender IDs.
 
-**Krum (F09).** For n buffered deltas and f assumed attackers, score each delta by the sum of squared Euclidean distances to its n−f−2 nearest neighbours. Keep the lowest-scored delta(s). Requires n ≥ 2f+3, so the system runs **8 peers (2 per laptop), f = 1** (decision D3). Log rejected sender IDs.
+**FedSVD (F08).** For a delta Δw_k trained from version v, compute the global drift Δω = ω_now − ω_v from the version history. Remove the component of Δw_k parallel to Δω and apply only the orthogonal part o_k with step η: ω ← ω + η·o_k, where o_k = Δw_k − (⟨Δw_k, Δω⟩ / ‖Δω‖²)·Δω.
 
-**FedSVD (F08).** For a delta Δw_k trained from version v, compute the global drift Δω = ω_now − ω_v from the version history. Remove the component of Δw_k parallel to Δω and apply only the orthogonal part o_k with step η: ω ← ω + η·o_k. Order inside `aggregate()`: Krum first, then FedSVD.
+**Zero-drift guard:** if ‖Δω‖ < 1e-12 (the delta is fresh, v = now), set o_k = Δw_k. Never divide by ‖Δω‖ without this check. Order inside `aggregate()`: Krum first, then FedSVD. **Known tradeoff:** Krum runs first so that an attacker can't hide by spoofing an old `base_version`. The cost is that a very stale honest straggler can look like an outlier and get rejected before FedSVD can correct it. Log every rejection with its staleness (now − v). If honest peers are rejected often, lower the maximum allowed staleness and record the change in DECISIONS.md.
+
+**XAI (F10).** Captum IG for the LSTM path (fast, live). SHAP on demand or in the background with a small background set. IG and SHAP attributions are **signed** (positive = pushes toward attack, negative = pushes toward benign). For the AE path, use the **signed residual r_i = x_i − x̂_i**. Rank features by |r_i| and keep the sign to show direction. A positive sign means the feature was higher than normal, and a negative sign means it was lower. For the AE, the sign means above or below normal, **not** toward attack. The sentence template words it that way, for example "Flow duration was much higher than normal". The top 3 features go into the sentence template, tagged with their source (`lstm` or `ae`).
+
+**Zero-shot structured pruning (F15, buffer window).** Step 1, data-free: compute one structured mask at initialization on Colab without any data. Score whole LSTM hidden units and AE neurons with a zero-shot saliency score, for example SynFlow. Step 2, validation on a public proxy: for each sparsity level (0–90% in steps of 10), apply the mask, train the pruned model on a **public CIC-IDS2017 proxy split on Colab** and measure multi-class test accuracy. Keep the highest sparsity with accuracy ≥ 92%. Step 3: freeze that mask and ship it to all peers before FL starts. Client data is never used. The mask is chosen without data, and only the sparsity level is validated on public data.
 
 **Fusion (F05).** Weighted sum of LSTM attack probability and normalized AE error → `risk_score`. The weight and the Low/Medium/High thresholds come from a grid search on the validation set (decision D6) and are stored in config, never hard-coded.
 
-**XAI (F10).** Captum IG for the LSTM path (fast, live), AE per-feature reconstruction error, SHAP on demand or in the background with a small background set. Top 3 signed features go into a sentence template.
-
 **SAC (F16, buffer window).** Additive secret sharing of each delta across peers so only the average is revealed. It cannot run together with Krum, so it is a separate "private mode" with Krum off (decision D8).
 
-**Zero-shot structured pruning (F15, buffer window).** One structured mask computed at initialization on Colab without client data, removing whole LSTM hidden units and AE neurons. Raise sparsity until accuracy would fall below 92%, then ship the mask to all peers before FL starts.
+**P2P feature selection (F01b, before round 0).** Peers agree on one shared feature set without pooling data.
+1. Each peer cleans its shard (F01 rules), drops one feature from every pair with |corr| > 0.95, and computes `mutual_info_classif` scores on its local training split (stratified sample ≤ 50k rows, `random_state=42`).
+2. Each peer broadcasts a `FeatureScoreMessage {peer_id, schema_version, scores: dict[str, float]}` to all peers. Only scores are sent, never flows.
+3. Every peer applies the same deterministic rule: per-feature **median** score across all received vectors; candidate set = global top-k ∪ any feature ranked in the local top-10 of ≥ 2 peers (protects rare-attack features under non-IID shards). Ties break alphabetically.
+4. k is decided once on Colab, on the public CIC-IDS2017 baseline: try {15, 20, 30, all} and pick the smallest k whose macro-F1 is within 0.5 points of "all" and whose AE recall on the held-out family drops by no more than 2 points. k is stored in config; the P2P step only agrees on *which* k features to keep.
+5. Each peer writes `selected_features` and its SHA-256 hash into `feature_schema.json`. Peers exchange hashes; training starts only when all hashes match.
+Median aggregation means a single malicious peer cannot force a feature in or out (consistent with Krum, f = 1). Record the final list and k in `DECISIONS.md`.
 
 ---
 
@@ -254,12 +280,12 @@ Peer service (each peer process, F07): `GET /health`, `POST /delta` (`DeltaMessa
 
 **Data correctness**
 
-12. Fit the scaler on train only. No 5-tuple may appear in both train and test, enforced by a test.
+12. Fit the scaler on train only, using pooled P2P statistics (section 4.1), never pooled data. No 5-tuple may appear in both train and test, enforced by a test.
 13. Identifier columns (Flow ID, IPs, ports, timestamp) never enter model features.
 
 **Testing and workflow**
 
-14. Each area has one pytest file under `tests/` (section 3). Required tests: FedSVD maths, Krum outlier selection, data leakage, schema validation, serialization round-trip.
+14. Each area has one pytest file under `tests/` (section 3). Required tests: FedSVD maths, Krum outlier selection, data leakage, schema validation, serialization round-trip, feature-selection determinism (same score vectors → same list and hash on every peer).
 15. Run `pytest` locally before every merge. Unit tests must pass 100% at release.
 16. One task per branch and per pull request. Commit messages name the feature ID (for example `F08: add FedSVD projection`).
 17. Use logging (`logging` module), not `print`. Log Krum rejections with sender ID.
@@ -278,7 +304,7 @@ Each step lists its owner, feature ID, estimate in person-days (pd) and a "done 
 |---|---|---|---|---|
 | 1.1 | Create repo with the layout in section 3: `CLAUDE.md`, `README.md`, `DECISIONS.md`, `requirements.txt`, `config.yaml`, `setup.ps1`, `.gitignore`, empty `halo/` files | All | 0.25 | Fresh clone installs on all 4 Windows laptops |
 | 1.2 | Write `halo/common.py`: feature schema, `DeltaMessage`, state_dict format, `Alert`, config loader | G (lead) | in 1.1 | All four members sign off; schema tests pass |
-| 1.3 | F01 part 1: load GeneratedLabelledFlows CSVs, strip column names, drop NaN/Inf, duplicates, constant columns, map labels, fit scaler on train, 5-tuple-aware split | A | 1.5 | Parquet + `feature_schema.json` produced; zero NaN/Inf |
+| 1.3 | F01 part 1: load GeneratedLabelledFlows CSVs, strip column names, drop NaN/Inf, duplicates, constant columns, map labels, scaler code (values set in 2.2b), 5-tuple-aware split | A | 1.5 | Parquet + `feature_schema.json` produced; zero NaN/Inf |
 | 1.4 | F03 part 1: LSTM module, training loop, `predict()`; propose windowing (D2) | N | 1.5 | Trains on real samples; 1 epoch on Colab logged |
 | 1.5 | F07 part 1: FastAPI peer service (`/health`, `/delta`, `/model`), delta serialization, exchange between 2 processes, then 2 laptops; firewall script; HTTPS certs | G | 1.5 | 2 laptops exchange a delta over the team hotspot |
 | 1.6 | F08: FedSVD projection + unit tests. F09: Krum + unit tests. Version ring buffer. `aggregate(buffer, global, history)` interface | D | 1.5 | Parallel → 0, orthogonal unchanged, random within 1e-6; Krum ignores a ×10 outlier among 8 |
@@ -292,6 +318,7 @@ Decisions to lock: D1 (transport), D2 (windowing), D3 (8 peers, f = 1), D9 (team
 |---|---|---|---|---|
 | 2.1 | F01 part 2: sequence windows per D2, per-class capping, leakage test | A | 1.0 | 5-tuple leakage test passes; class counts reported; runs on 8 GB laptop |
 | 2.2 | F02: Dirichlet partitions for 8 peers, α = 0.5 and α = 100, class heatmap | A | 1.0 | Each shard loads on its own; heatmap exported |
+| 2.2b | F01b: P2P scaler stats + feature selection (MI scores, median rule, hash agreement); fill `feature_schema.json` values | A | 1.0 | All 8 peers hold identical `selected_features` hash and scaler |
 | 2.3 | F03 part 2: centralized LSTM baseline | N | 1.0 | Baseline metrics recorded; ≥ 500 windows/s on CPU |
 | 2.4 | F04 part 1: Autoencoder on benign only, threshold from validation percentile | N | 1.0 | Returns per-feature error vector |
 | 2.5 | F07 part 2: async loop (train → broadcast with `base_version` → receive → buffer → aggregate), 8 peers on localhost | G | 2.0 | 10+ versions with rising accuracy on every peer |
@@ -357,8 +384,6 @@ Absorb slippage first, then in order:
 1. **F15 pruning** (N): Colab sparsity sweep 0–90% in steps of 10, report accuracy, parameter count and CPU latency; keep the highest sparsity with accuracy ≥ 92%; pruned models train under P2P FL with no peer code changes.
 2. **F16 SAC private mode** (G + D, per D8): secure average equals plaintext average within 1e-5; no single peer reconstructs another's delta; overhead per round reported.
 3. **F17 ToN-IoT** if time remains.
-
-Final deliverable frozen Fri 29 Jan.
 
 ---
 
