@@ -74,7 +74,7 @@ federated:
   history_size: 11           # versions kept, current one included: max_staleness + 1
   max_staleness: 10          # older deltas are dropped
   buffer:                    # D4
-    k: null                  # recommended: 5
+    k: 5
     timeout_s: null          # recommended: 30
     hard_cap_s: null         # recommended: 90
 

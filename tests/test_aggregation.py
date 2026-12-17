@@ -1,7 +1,8 @@
 """Tests for halo/aggregation.py.
 
 Covers FedSVD maths (parallel, orthogonal, random and zero-drift deltas), Krum
-outlier rejection, the version history, and the rules in aggregate().
+outlier rejection, the size limit, the version history, the update buffer, and
+the rules in aggregate().
 """
 
 import logging
@@ -11,11 +12,14 @@ import pytest
 
 from halo.aggregation import (
     AggregationSettings,
+    BufferSettings,
     Update,
+    UpdateBuffer,
     VersionHistory,
     aggregate,
     compare_to_kept,
     krum,
+    limit_sizes,
     project_delta,
 )
 
@@ -145,6 +149,31 @@ def test_compare_to_kept_handles_empty_kept_updates():
     assert compare_to_kept(Update("peer_4", 0, np.ones(2), 1), kept) == (np.inf, 0)
 
 
+# Size limit
+
+
+def sized_updates(*sizes: float) -> list[Update]:
+    """Return updates that point the same way and have these sizes."""
+    return [Update(f"peer_{i}", 0, np.array([s, 0.0]), 1) for i, s in enumerate(sizes)]
+
+
+@pytest.mark.parametrize(
+    ("sizes", "expected"),
+    [
+        ((1, 2, 3, 100), (1, 2, 2, 2)),
+        ((1, 2, 100), (1, 2, 2)),
+        ((1, 100), (1, 1)),
+        ((100,), (100,)),
+        ((0, 0, 5), (0, 0, 0)),
+    ],
+)
+def test_limit_sizes_shrinks_to_the_lower_median(sizes, expected):
+    limited, shrunk = limit_sizes(sized_updates(*sizes))
+    np.testing.assert_allclose([u.vector[0] for u in limited], expected)
+    changed_ids = [f"peer_{i}" for i, s in enumerate(sizes) if s != expected[i]]
+    assert shrunk == changed_ids
+
+
 # Version history
 
 
@@ -267,12 +296,29 @@ def test_aggregate_skips_krum_below_the_minimum(rng, history, caplog):
     updates = make_updates(rng, 4, base_version=3)
     new_weights, report = aggregate(updates, history, SETTINGS)
     drift = history.weights - history.get(3)
-    corrected = [project_delta(u.vector, drift, EPS) for u in updates]
+    limited, shrunk = limit_sizes(updates)
+    corrected = [project_delta(u.vector, drift, EPS) for u in limited]
     expected = history.weights + SETTINGS.step_size * np.mean(corrected, axis=0)
     np.testing.assert_allclose(new_weights, expected)
+    assert report.size_limited == shrunk
     assert report.krum_skipped
     assert len(report.used) == 4
     assert "krum_skipped" in caplog.text
+
+
+def test_aggregate_limits_a_huge_update_when_krum_is_skipped(rng, history):
+    updates = make_updates(rng, 4)
+    honest, _ = aggregate(updates, history, SETTINGS)
+    updates[0] = changed(updates[0], vector=updates[0].vector * 1000)
+    attacked, report = aggregate(updates, history, SETTINGS)
+    assert "peer_00" in report.size_limited
+    honest_step = np.linalg.norm(honest - history.weights)
+    assert np.linalg.norm(attacked - honest) < 0.1 * honest_step
+
+
+def test_aggregate_does_not_limit_sizes_when_krum_runs(rng, history):
+    _, report = aggregate(make_updates(rng, 5), history, SETTINGS)
+    assert report.size_limited == []
 
 
 def test_aggregate_without_usable_updates_changes_nothing(rng, history):
@@ -307,3 +353,133 @@ def test_aggregate_keeps_float32_weights(rng):
     history.add(0, np.zeros(DIM, dtype=np.float32))
     new_weights, _ = aggregate(make_updates(rng, 5, base_version=0), history, SETTINGS)
     assert new_weights.dtype == np.float32
+
+
+# Update buffer
+
+
+class FakeClock:
+    """A clock that only moves when told to, so tests never wait."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+def make_buffer(history: VersionHistory, clock: FakeClock, k: int = 5) -> UpdateBuffer:
+    settings = BufferSettings(k=k, timeout_s=30, hard_cap_s=90)
+    return UpdateBuffer(settings, SETTINGS, history, clock)
+
+
+def test_buffer_is_ready_at_k_updates(rng, history, clock):
+    buffer = make_buffer(history, clock)
+    updates = make_updates(rng, 5)
+    for update in updates[:4]:
+        assert buffer.add(update)
+        assert not buffer.is_ready()
+    buffer.add(updates[4])
+    assert buffer.is_ready()
+
+
+def test_buffer_waits_past_the_timeout_until_the_hard_cap(rng, history, clock):
+    buffer = make_buffer(history, clock)
+    for update in make_updates(rng, 4):
+        buffer.add(update)
+    clock.now += 89.9
+    assert not buffer.is_ready()
+    clock.now += 0.1
+    assert buffer.is_ready()
+
+
+def test_buffer_timeout_applies_when_k_is_above_the_krum_minimum(rng, history, clock):
+    buffer = make_buffer(history, clock, k=8)
+    for update in make_updates(rng, 5):
+        buffer.add(update)
+    clock.now += 29.9
+    assert not buffer.is_ready()
+    clock.now += 0.1
+    assert buffer.is_ready()
+
+
+def test_buffer_clock_starts_at_the_first_update_of_each_round(rng, history, clock):
+    buffer = make_buffer(history, clock)
+    updates = make_updates(rng, 2)
+    clock.now += 500
+    assert not buffer.is_ready()  # empty, however long it waited
+    buffer.add(updates[0])
+    clock.now += 60
+    buffer.add(updates[1])  # does not restart the clock
+    clock.now += 30
+    assert buffer.is_ready()
+    assert len(buffer.take()) == 2
+    buffer.add(updates[0])
+    assert not buffer.is_ready()
+
+
+def test_buffer_keeps_only_the_newest_update_per_peer(rng, history, clock):
+    buffer = make_buffer(history, clock)
+    update = make_updates(rng, 1, base_version=4)[0]
+    newer, retrained = changed(update, base_version=5), changed(update, base_version=5)
+    assert buffer.add(update)
+    assert buffer.add(newer)
+    assert not buffer.add(update)  # arrived late
+    assert buffer.add(retrained)
+    assert buffer.take() == [retrained]
+
+
+@pytest.mark.parametrize(
+    "changes", [{"base_version": 1}, {"vector": np.full(DIM, np.nan)}]
+)
+def test_buffer_does_not_count_unusable_updates(rng, history, clock, changes):
+    buffer = make_buffer(history, clock)
+    updates = make_updates(rng, 5)
+    assert not buffer.add(changed(updates[0], **changes))
+    for update in updates[1:]:
+        buffer.add(update)
+    assert len(buffer) == 4
+    assert not buffer.is_ready()
+
+
+def test_buffer_saves_later_updates_for_the_next_round(rng, history, clock):
+    buffer = make_buffer(history, clock)
+    updates = make_updates(rng, 6)
+    for update in updates[:5]:
+        buffer.add(update)
+    assert buffer.take() == updates[:5]
+    buffer.add(updates[5])
+    assert buffer.take() == [updates[5]]
+    assert buffer.take() == []
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [BufferSettings(4, 30, 90), BufferSettings(5, 91, 90), BufferSettings(5, 0, 90)],
+)
+def test_buffer_refuses_bad_settings(history, settings):
+    with pytest.raises(ValueError):
+        UpdateBuffer(settings, SETTINGS, history)
+
+
+def test_buffer_and_aggregate_run_for_many_rounds(rng, clock):
+    """peer_00 always attacks and peer_01 is always 3 versions behind."""
+    history = VersionHistory(size=4)
+    history.add(0, np.zeros(DIM))
+    buffer = make_buffer(history, clock)
+    for _ in range(20):
+        updates = make_updates(rng, 5, base_version=history.version)
+        updates[0] = changed(updates[0], vector=updates[0].vector * 10)
+        updates[1] = changed(updates[1], base_version=max(0, history.version - 3))
+        for update in updates:
+            buffer.add(update)
+        assert buffer.is_ready()
+        new_weights, report = aggregate(buffer.take(), history, SETTINGS)
+        assert report.krum_rejected == ["peer_00"]
+        history.add(report.version, new_weights)
+    assert history.version == 20

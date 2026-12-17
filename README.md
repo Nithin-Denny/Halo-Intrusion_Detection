@@ -2,7 +2,17 @@
 
 HALO is a privacy-preserving network intrusion detection system. Organizations train a shared threat model together without sharing raw traffic: each peer trains locally and exchanges only model weight deltas with the others, with no central server.
 
-> **Status:** project scaffold. The modules are placeholders and no features work yet. The plan is in [spec.md](spec.md).
+> **Status:** early development. Only the aggregation code works so far, and only in unit tests. The plan is in [spec.md](spec.md).
+
+## Progress
+
+| Feature | Status |
+|---|---|
+| F08: FedSVD correction of late updates, with version history | Done and unit tested (task 1.6) |
+| F09: Krum rejection of poisoned updates | Done and unit tested (task 1.6) |
+| Update buffer that decides when a round starts | Done and unit tested (task 2.6, part A) |
+| Running aggregation inside the peer loop | Waiting for the peer loop (task 2.6, part B) |
+| Everything else | Not started |
 
 ## How it will work
 

@@ -3,8 +3,8 @@
 F08: FedSVD projection that corrects stale deltas.
 F09: Krum rejection of poisoned deltas.
 
-Also holds the global version history and aggregate(), which applies Krum
-first and then FedSVD.
+Also holds the global version history, the update buffer that decides when a
+round starts, and aggregate(), which applies Krum first and then FedSVD.
 
 Everything here works on flat NumPy vectors. peer.py turns each DeltaMessage
 into an Update, so this module needs no network or PyTorch code.
@@ -13,15 +13,20 @@ Tasks: 1.6, 2.6, 3.4. Owner: Divya.
 """
 
 import logging
+import time
 from collections import OrderedDict
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
 from typing import NamedTuple
 
 import numpy as np
 from scipy.spatial.distance import pdist, squareform
 
 logger = logging.getLogger(__name__)
+
+# Log labels for updates that cannot be used
+INVALID = "invalid_update"
+STALE = "stale_dropped"
 
 
 @dataclass(frozen=True, eq=False)
@@ -44,6 +49,15 @@ class AggregationSettings:
     max_staleness: int  # federated.max_staleness
 
 
+@dataclass(frozen=True)
+class BufferSettings:
+    """Values from federated.buffer in config.yaml that UpdateBuffer needs."""
+
+    k: int
+    timeout_s: float
+    hard_cap_s: float
+
+
 @dataclass
 class AggregationReport:
     """What happened in one aggregate() call. The lists hold peer IDs."""
@@ -55,6 +69,7 @@ class AggregationReport:
     invalid: list[str] = field(default_factory=list)
     ahead: list[str] = field(default_factory=list)  # claim a newer version than ours
     krum_skipped: bool = False
+    size_limited: list[str] = field(default_factory=list)  # only if Krum was skipped
 
 
 class KrumResult(NamedTuple):
@@ -109,6 +124,78 @@ class VersionHistory:
         return self._entries[self.version]
 
 
+class UpdateBuffer:
+    """Collects updates and decides when there are enough to aggregate.
+
+    Holds at most one update per peer, the newest. The peer's own update is added
+    like any other and counts towards k. The clock starts at the first update of
+    a round. Not thread-safe: call it from the event loop, and only run
+    aggregate() in a background thread.
+    """
+
+    def __init__(
+        self,
+        settings: BufferSettings,
+        aggregation: AggregationSettings,
+        history: VersionHistory,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        needed = min_updates_for_krum(aggregation.assumed_attackers)
+        if settings.k < needed:
+            raise ValueError(f"Buffer k must be at least {needed}, got {settings.k}.")
+        if not 0 < settings.timeout_s <= settings.hard_cap_s:
+            raise ValueError("Buffer needs 0 < timeout_s <= hard_cap_s.")
+        self._settings = settings
+        self._needed_for_krum = needed
+        self._max_staleness = aggregation.max_staleness
+        self._history = history
+        self._clock = clock
+        self._updates: dict[str, Update] = {}
+        self._started_at = 0.0
+
+    def __len__(self) -> int:
+        return len(self._updates)
+
+    def add(self, update: Update) -> bool:
+        """Store an update and return True, or return False if it is refused.
+
+        Unusable updates are refused here so that they never count towards k.
+        Otherwise one stale update could leave too few for Krum.
+        """
+        refusal = _find_refusal(update, self._history, self._max_staleness)
+        if refusal:
+            logger.warning("%s: sender=%s, %s", refusal[0], update.peer_id, refusal[1])
+            return False
+        stored = self._updates.get(update.peer_id)
+        if stored and update.base_version < stored.base_version:
+            return False  # an older update that arrived late
+        if not self._updates:
+            self._started_at = self._clock()
+        self._updates[update.peer_id] = update
+        return True
+
+    def is_ready(self) -> bool:
+        """Return True if a round should start now."""
+        count = len(self._updates)
+        if count == 0:
+            return False
+        waited = self._clock() - self._started_at
+        return (
+            count >= self._settings.k
+            or waited >= self._settings.hard_cap_s
+            or (waited >= self._settings.timeout_s and count >= self._needed_for_krum)
+        )
+
+    def take(self) -> list[Update]:
+        """Empty the buffer and return its updates, ready for aggregate()."""
+        updates = list(self._updates.values())
+        if updates:
+            waited = self._clock() - self._started_at
+            logger.info("buffer: %d updates after %.1f s", len(updates), waited)
+        self._updates = {}
+        return updates
+
+
 def project_delta(
     delta: np.ndarray, drift: np.ndarray, zero_drift_eps: float
 ) -> np.ndarray:
@@ -160,6 +247,32 @@ def krum(updates: Sequence[Update], assumed_attackers: int) -> KrumResult:
         rejected=[u for u in ordered if u.peer_id in rejected_ids],
         scores=scores,
     )
+
+
+def limit_sizes(updates: Sequence[Update]) -> tuple[list[Update], list[str]]:
+    """Shrink oversized updates to the median size, for rounds without Krum.
+
+    Returns the updates and the IDs of the shrunk ones. With an even count the
+    lower of the two middle sizes is used, so one huge update cannot raise the
+    limit. This stops oversized updates only, not reversed ones, and a single
+    update has nothing to be compared with.
+    """
+    sizes = [float(np.linalg.norm(u.vector.astype(np.float64))) for u in updates]
+    limit = sorted(sizes)[(len(sizes) - 1) // 2]
+    limited, shrunk = [], []
+    for update, size in zip(updates, sizes):
+        if size > limit:
+            logger.info(
+                "size_limited: sender=%s, size=%.6g, limit=%.6g",
+                update.peer_id,
+                size,
+                limit,
+            )
+            vector = update.vector.astype(np.float64) * (limit / size)
+            update = replace(update, vector=vector)
+            shrunk.append(update.peer_id)
+        limited.append(update)
+    return limited, shrunk
 
 
 def compare_to_kept(update: Update, kept: Sequence[Update]) -> tuple[float, float]:
@@ -227,29 +340,38 @@ def _filter_usable(
     """Return the usable updates in peer ID order and note the others in `report`."""
     usable = []
     for update in sorted(updates, key=lambda u: u.peer_id):
-        problem = _find_problem(update, history.weights.shape)
-        if problem:
-            logger.warning("invalid_update: sender=%s, %s", update.peer_id, problem)
-            report.invalid.append(update.peer_id)
+        refusal = _find_refusal(update, history, max_staleness)
+        if refusal:
+            label, reason = refusal
+            logger.warning("%s: sender=%s, %s", label, update.peer_id, reason)
+            dropped = report.stale_dropped if label == STALE else report.invalid
+            dropped.append(update.peer_id)
             continue
 
-        staleness = history.version - update.base_version
-        if staleness < 0:
+        if update.base_version > history.version:
             logger.warning(
                 "peer_ahead: sender=%s is %d versions ahead, treating its delta as "
                 "fresh",
                 update.peer_id,
-                -staleness,
+                update.base_version - history.version,
             )
             report.ahead.append(update.peer_id)
-        elif staleness > max_staleness or history.get(update.base_version) is None:
-            logger.warning(
-                "stale_dropped: sender=%s, staleness=%d", update.peer_id, staleness
-            )
-            report.stale_dropped.append(update.peer_id)
-            continue
         usable.append(update)
     return usable
+
+
+def _find_refusal(
+    update: Update, history: VersionHistory, max_staleness: int
+) -> tuple[str, str] | None:
+    """Return (log label, reason) if an update cannot be used, or None if it can."""
+    problem = _find_problem(update, history.weights.shape)
+    if problem:
+        return INVALID, problem
+    staleness = history.version - update.base_version
+    forgotten = staleness >= 0 and history.get(update.base_version) is None
+    if staleness > max_staleness or forgotten:
+        return STALE, f"staleness={staleness}"
+    return None
 
 
 def _find_problem(update: Update, shape: tuple[int, ...]) -> str | None:
@@ -269,12 +391,13 @@ def _apply_krum(
     assumed_attackers: int,
     report: AggregationReport,
 ) -> list[Update]:
-    """Return the updates Krum keeps, or all of them if there are too few."""
+    """Return the updates Krum keeps, or all with limited sizes if too few."""
     needed = min_updates_for_krum(assumed_attackers)
     if len(updates) < needed:
         logger.warning("krum_skipped: %d updates, need %d", len(updates), needed)
         report.krum_skipped = True
-        return updates
+        limited, report.size_limited = limit_sizes(updates)
+        return limited
 
     result = krum(updates, assumed_attackers)
     for update in result.rejected:

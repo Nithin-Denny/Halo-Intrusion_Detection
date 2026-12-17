@@ -2,7 +2,7 @@
 
 Read spec.md before any task. Follow its coding rules and work only on the task you are given.
 
-HALO is a network intrusion detection system trained by peer-to-peer asynchronous federated learning, with no central server. The code is currently a scaffold: modules hold only docstrings.
+HALO is a network intrusion detection system trained by peer-to-peer asynchronous federated learning, with no central server. Only `halo/aggregation.py` is implemented so far; the other modules hold only docstrings.
 
 ## Where things are
 

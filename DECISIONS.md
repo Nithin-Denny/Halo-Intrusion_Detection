@@ -11,7 +11,7 @@ To close a decision, set its status to **Decided** with the date, fill in the ou
 | D1 | P2P transport | Week 1 (20–26 Dec) | Open |
 | D2 | Sequence windowing | Week 1 (20–26 Dec) | Open |
 | D3 | Peer count and assumed attackers | Week 1 (20–26 Dec) | Open |
-| D4 | Krum buffer policy | Week 2 (27 Dec – 2 Jan) | Open |
+| D4 | Krum buffer policy | Week 2 (27 Dec – 2 Jan) | Partly decided: k = 5 |
 | D5 | Held-out zero-day family | Week 2 (27 Dec – 2 Jan) | Open |
 | D6 | Fusion weight and severity thresholds | Not set in spec; task 3.2 is in Week 3 | Open |
 | D7 | MVP go/no-go | 16 Jan | Open |
@@ -43,10 +43,10 @@ To close a decision, set its status to **Decided** with the date, fill in the ou
 
 ### D4: Krum buffer policy
 
-- **Status:** Open
+- **Status:** Partly decided (2026-12-17)
 - **Question:** When does a peer flush its buffer and aggregate?
 - **Spec recommendation:** Flush at k = 5 deltas. If T = 30 s passes with fewer than 5, keep waiting, up to a hard cap of 90 s. If still under 5 at the cap, use plain averaging for that round and log `krum_skipped`.
-- **Outcome:** –
+- **Outcome:** k = 5, chosen by Divya and still to be confirmed by the team. The timeout and hard cap are still open.
 
 ### D5: Held-out zero-day family
 
@@ -96,3 +96,6 @@ To close a decision, set its status to **Decided** with the date, fill in the ou
 | 2026-12-17 | `max_staleness` is 10 and `history_size` is 11. Older deltas are dropped, deltas from a newer version count as fresh, and malformed ones are rejected | The spec did not say what to do when a delta's version is not in the history. The extra slot holds the current version. |
 | 2026-12-17 | At most one delta per peer in each aggregation. `aggregate()` raises an error on duplicates; the buffer (task 2.6) keeps each peer's newest | One attacker could otherwise send several similar deltas that look like close neighbours to Krum. |
 | 2026-12-17 | **Open, agree before task 2.5:** how a peer that is behind resyncs safely, and whether version numbers match across peers | Copying `/model` from any peer that claims a newer version would bypass Krum. Each peer aggregates on its own, so version 5 on two peers may hold different weights, while FedSVD assumes they match. |
+| 2026-12-17 | When Krum is skipped, deltas larger than the median size are shrunk to it before averaging, instead of plain averaging | Without Krum nothing else blocks an oversized delta. It does not stop reversed deltas. |
+| 2026-12-17 | Buffer rules the spec left open: a peer's own delta counts towards k, the clock starts at the first delta of a round, and unusable deltas are refused on arrival | A stale delta that counted towards k = 5 would leave only 4 for Krum, which would then be skipped. Gautham to confirm the first rule, because `peer.py` adds the peer's own delta. |
+| 2026-12-17 | **Open, agree before task 2.5:** how a peer proves its `peer_id` | Krum and the one-delta-per-peer rule assume a sender cannot use another peer's ID. An attacker who can would replace honest deltas in the buffer. |
