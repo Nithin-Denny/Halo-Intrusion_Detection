@@ -1,4 +1,4 @@
-# Python 3.11 on Windows. Pinned so that all four laptops match.
+# Python 3.14 on Windows. Pinned so that all four laptops match.
 
 # Deep learning (the PyPI wheel for Windows is CPU-only)
 torch==2.15.0

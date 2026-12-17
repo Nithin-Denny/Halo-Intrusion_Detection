@@ -13,7 +13,7 @@ HALO is a network intrusion detection system trained by peer-to-peer asynchronou
 
 ## Commands
 
-Use Python 3.11 from `.venv`, and run from the repo root.
+Use Python 3.14 from `.venv`, and run from the repo root.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\setup.ps1   # create .venv, install dependencies

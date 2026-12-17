@@ -45,7 +45,7 @@ Traffic is **replayed** from CIC-IDS2017 rows, not captured live.
 
 | Layer | Choice | Notes |
 |---|---|---|
-| Language | Python 3.11 | One venv per laptop |
+| Language | Python 3.14 | One venv per laptop |
 | Deep learning | PyTorch (CPU on laptops, GPU on Colab) | LSTM + Autoencoder |
 | Data | pandas, pyarrow (Parquet), NumPy, scikit-learn | Scaler fit on train only |
 | Partitioning | `flwr-datasets` `DirichletPartitioner` | Flower is used **only** for partitioning and an optional single-machine baseline. Its server/client runtime is central, so it is not used for the P2P layer. |
@@ -257,7 +257,7 @@ Median aggregation means a single malicious peer cannot force a feature in or ou
 
 **General**
 
-1. Python 3.11, type hints on every public function, docstrings on modules and public functions.
+1. Python 3.14, type hints on every public function, docstrings on modules and public functions.
 2. Format with `black` and lint with `ruff` *(inferred)*. Keep functions small and pure where possible, especially in `aggregation.py` and the fusion code in `model.py`.
 3. No hard-coded paths, ports, seeds, thresholds or hyperparameters. Everything comes from `config.yaml`, loaded through `halo/common.py`.
 4. Set seeds (Python, NumPy, PyTorch) from config for every run. Every experiment must be reproducible from one config file.
@@ -298,7 +298,7 @@ Median aggregation means a single malicious peer cannot force a feature in or ou
 
 Each step lists its owner, feature ID, estimate in person-days (pd) and a "done when" check taken from the acceptance criteria. Owners: A = Ashly, N = Nithin, G = Gautham, D = Divya.
 
-### Week 1 · 10–16 Dec · Foundations and contracts
+### Week 1 · 20–26 Dec · Foundations and contracts
 
 | # | Task | Owner | Est. | Done when |
 |---|---|---|---|---|
@@ -312,7 +312,7 @@ Each step lists its owner, feature ID, estimate in person-days (pd) and a "done 
 
 Decisions to lock: D1 (transport), D2 (windowing), D3 (8 peers, f = 1), D9 (team hotspot/router).
 
-### Week 2 · 17–23 Dec · Hybrid model and P2P loop
+### Week 2 · 27 Dec – 2 Jan · Hybrid model and P2P loop
 
 | # | Task | Owner | Est. | Done when |
 |---|---|---|---|---|
@@ -326,7 +326,7 @@ Decisions to lock: D1 (transport), D2 (windowing), D3 (8 peers, f = 1), D9 (team
 
 Decisions to lock: D4 (Krum buffer), D5 (held-out zero-day family).
 
-### Week 3 · 24–30 Dec · Fusion, robustness, 4 laptops
+### Week 3 · 3–9 Jan · Fusion, robustness, 4 laptops
 
 | # | Task | Owner | Est. | Done when |
 |---|---|---|---|---|
@@ -338,9 +338,9 @@ Decisions to lock: D4 (Krum buffer), D5 (held-out zero-day family).
 | 3.6 | F06: replay streamer (configurable flows/s, pause/resume) + local inference hook | A | 1.0 | Each window → `FusedResult` within 1 s on CPU |
 | 3.7 | F10 part 1: Captum IG on the LSTM | A | 0.5 | Attributions for one window |
 
-Mid-point review Wed 30 Dec: FL model within 5 points of centralized; a Krum rejection visible in logs.
+Mid-point review Sat 9 Jan: FL model within 5 points of centralized; a Krum rejection visible in logs.
 
-### Week 4 · 31 Dec – 6 Jan · Detection to alert (MVP)
+### Week 4 · 10–16 Jan · Detection to alert (MVP)
 
 | # | Task | Owner | Est. | Done when |
 |---|---|---|---|---|
@@ -350,9 +350,9 @@ Mid-point review Wed 30 Dec: FL model within 5 points of centralized; a Krum rej
 | 4.4 | F05 part 2: wire fusion into F06 replay → POST `/alerts` | N | 1.0 | End-to-end alert from replay |
 | 4.5 | F14 part 1: evaluation harness (config, seeds), centralized vs FL, IID vs non-IID | N | 1.0 | CSV + plot per experiment |
 
-MVP acceptance Wed 6 Jan (D7 go/no-go): High alert on the dashboard ≤ 2 s after replay, with explanation, on 4 laptops.
+MVP acceptance Sat 16 Jan (D7 go/no-go): High alert on the dashboard ≤ 2 s after replay, with explanation, on 4 laptops.
 
-### Week 5 · 7–13 Jan · Evaluation and completion
+### Week 5 · 17–23 Jan · Evaluation and completion
 
 | # | Task | Owner | Est. | Done when |
 |---|---|---|---|---|
@@ -364,20 +364,20 @@ MVP acceptance Wed 6 Jan (D7 go/no-go): High alert on the dashboard ≤ 2 s afte
 | 5.6 | F10: XAI sanity check (mask top 3 vs random 3), global importance chart | A | 0.5 | Masking top 3 changes risk more than random |
 | 5.7 | Docs: architecture and setup guide draft | A | 0.75 | Draft sections in `README.md` |
 
-Feature freeze Wed 13 Jan. No open P1 bugs.
+Feature freeze Sat 23 Jan. No open P1 bugs.
 
-### Week 6 · 14–21 Jan · Hardening and release
+### Week 6 · 24–31 Jan · Hardening and release
 
 | # | Task | Owner | Est. |
 |---|---|---|---|
-| 6.1 | Bug bash on 4 laptops (14 Jan), fix P1/P2 bugs only, no new features | All | 0.5 each |
+| 6.1 | Bug bash on 4 laptops (24 Jan), fix P1/P2 bugs only, no new features | All | 0.5 each |
 | 6.2 | README, Windows setup (venv, firewall, certs, hotspot), as-built diagrams, results report, demo script | A, D | 0.5, 1.25 |
-| 6.3 | Three dress rehearsals from a clean clone on different laptops (16, 19, 20 Jan) | All | in 6.1 |
-| 6.4 | Tag v1.0, archive weights and results (21 Jan) | G | in 6.1 |
+| 6.3 | Three dress rehearsals from a clean clone on different laptops (26, 29, 30 Jan) | All | in 6.1 |
+| 6.4 | Tag v1.0, archive weights and results (31 Jan) | G | in 6.1 |
 
 Done when: 3/3 rehearsals clean, fresh-laptop setup ≤ 30 min from the README, v1.0 tag pushed.
 
-### Buffer window · 22 Jan – 2 Feb
+### Buffer window · 1–2 Feb
 
 Absorb slippage first, then in order:
 

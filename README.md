@@ -15,7 +15,7 @@ Traffic is replayed from the CIC-IDS2017 dataset, not captured live.
 
 ## Setup
 
-You need Windows and Python 3.11. From the repo root:
+You need Windows and Python 3.14. From the repo root:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\setup.ps1

@@ -11,19 +11,19 @@ $requirements = Join-Path $PSScriptRoot 'requirements.txt'
 # 1. Virtual environment
 if (-not (Test-Path $venvPython)) {
     if (-not (Get-Command py -ErrorAction SilentlyContinue)) {
-        throw 'The Python launcher (py) was not found. Install Python 3.11 and run this script again.'
+        throw 'The Python launcher (py) was not found. Install Python 3.14 and run this script again.'
     }
-    if (-not ((py --list) -match '3\.11')) {
-        throw 'Python 3.11 was not found. Install it and run this script again.'
+    if (-not ((py --list) -match '3\.14')) {
+        throw 'Python 3.14 was not found. Install it and run this script again.'
     }
-    py -3.11 -m venv $venvDir
+    py -3.14 -m venv $venvDir
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the virtual environment.' }
 }
 
 # An existing .venv may have been made with another Python version.
 $version = & $venvPython -c 'import sys; print(*sys.version_info[:2], sep=chr(46))'
-if ($version -ne '3.11') {
-    throw "The virtual environment uses Python $version, but HALO needs 3.11. Delete .venv and run this script again."
+if ($version -ne '3.14') {
+    throw "The virtual environment uses Python $version, but HALO needs 3.14. Delete .venv and run this script again."
 }
 
 # 2. Dependencies

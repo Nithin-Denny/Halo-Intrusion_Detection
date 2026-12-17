@@ -8,15 +8,15 @@ To close a decision, set its status to **Decided** with the date, fill in the ou
 
 | ID | Decision | Lock by | Status |
 |---|---|---|---|
-| D1 | P2P transport | Week 1 (10–16 Dec) | Open |
-| D2 | Sequence windowing | Week 1 (10–16 Dec) | Open |
-| D3 | Peer count and assumed attackers | Week 1 (10–16 Dec) | Open |
-| D4 | Krum buffer policy | Week 2 (17–23 Dec) | Open |
-| D5 | Held-out zero-day family | Week 2 (17–23 Dec) | Open |
+| D1 | P2P transport | Week 1 (20–26 Dec) | Open |
+| D2 | Sequence windowing | Week 1 (20–26 Dec) | Open |
+| D3 | Peer count and assumed attackers | Week 1 (20–26 Dec) | Open |
+| D4 | Krum buffer policy | Week 2 (27 Dec – 2 Jan) | Open |
+| D5 | Held-out zero-day family | Week 2 (27 Dec – 2 Jan) | Open |
 | D6 | Fusion weight and severity thresholds | Not set in spec; task 3.2 is in Week 3 | Open |
-| D7 | MVP go/no-go | 6 Jan | Open |
+| D7 | MVP go/no-go | 16 Jan | Open |
 | D8 | SAC private mode | Not set in spec; F16 is in the buffer window | Open |
-| D9 | Network for the 4 laptops | Week 1 (10–16 Dec) | Open |
+| D9 | Network for the 4 laptops | Week 1 (20–26 Dec) | Open |
 
 ## Decisions
 
@@ -65,7 +65,7 @@ To close a decision, set its status to **Decided** with the date, fill in the ou
 ### D7: MVP go/no-go
 
 - **Status:** Open
-- **Question:** Does the MVP pass acceptance on 6 Jan?
+- **Question:** Does the MVP pass acceptance on 16 Jan?
 - **Spec criterion:** A High alert, with explanation, reaches the dashboard within 2 s of replay on 4 laptops.
 - **Outcome:** –
 
@@ -88,3 +88,5 @@ To close a decision, set its status to **Decided** with the date, fill in the ou
 | Date | Change | Reason |
 |---|---|---|
 | 2026-12-15 | Added `.gitkeep` to `notebooks/` and `reference/` | Git does not track empty folders. Delete each one once its folder has a real file. |
+| 2026-12-15 | Python 3.14 instead of 3.11 (spec sections 2 and 6) | Already installed on the first laptop, and every pinned package supports it. All laptops must use 3.14. |
+| 2026-12-17 | Timeline starts on 20 Dec instead of 10 Dec, and every date moves 10 days later. The 2 Feb deadline stays, so the buffer window shrinks from 12 days to 2 (1–2 Feb) | Later project start. The PDFs in `reference/` still show the original dates. |
