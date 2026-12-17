@@ -14,6 +14,7 @@ from halo.aggregation import (
     Update,
     VersionHistory,
     aggregate,
+    compare_to_kept,
     krum,
     project_delta,
 )
@@ -122,6 +123,26 @@ def test_krum_breaks_ties_by_peer_id():
 def test_krum_needs_2f_plus_3_updates(rng):
     with pytest.raises(ValueError, match="at least 5"):
         krum(make_updates(rng, 4), assumed_attackers=1)
+
+
+@pytest.mark.parametrize(
+    ("vector", "size_ratio", "similarity"),
+    [
+        ([10.0, 0.0], 10, 1),  # much too large
+        ([-1.0, 0.0], 1, -1),  # reversed
+        ([0.0, 1.0], 1, 0),  # unrelated
+        ([0.0, 0.0], 0, 0),  # empty
+    ],
+)
+def test_compare_to_kept(vector, size_ratio, similarity):
+    kept = [Update(f"peer_{i}", 0, np.array([1.0, 0.0]), 1) for i in range(4)]
+    result = compare_to_kept(Update("peer_4", 0, np.array(vector), 1), kept)
+    assert result == pytest.approx((size_ratio, similarity))
+
+
+def test_compare_to_kept_handles_empty_kept_updates():
+    kept = [Update(f"peer_{i}", 0, np.zeros(2), 1) for i in range(4)]
+    assert compare_to_kept(Update("peer_4", 0, np.ones(2), 1), kept) == (np.inf, 0)
 
 
 # Version history
@@ -277,6 +298,8 @@ def test_aggregate_logs_krum_rejections_with_staleness(rng, history, caplog):
     assert len(rejections) == 1
     assert "sender=peer_01" in rejections[0]
     assert "staleness=2" in rejections[0]
+    assert "size_ratio=" in rejections[0]
+    assert "similarity=" in rejections[0]
 
 
 def test_aggregate_keeps_float32_weights(rng):

@@ -162,6 +162,25 @@ def krum(updates: Sequence[Update], assumed_attackers: int) -> KrumResult:
     )
 
 
+def compare_to_kept(update: Update, kept: Sequence[Update]) -> tuple[float, float]:
+    """Compare a rejected update with the kept ones, to help explain the rejection.
+
+    Returns its size relative to their median size, and its cosine similarity to
+    their mean (1 = same direction, 0 = unrelated or empty, -1 = opposite). A
+    large size or a negative similarity is suspicious. Normal values can still
+    come from either an attacker or an honest peer with unusual data.
+    """
+    vector = np.asarray(update.vector, dtype=np.float64)
+    others = np.stack([np.asarray(u.vector, dtype=np.float64) for u in kept])
+    size = np.linalg.norm(vector)
+    median_size = np.median(np.linalg.norm(others, axis=1))
+    mean = others.mean(axis=0)
+    norms = size * np.linalg.norm(mean)
+    size_ratio = size / median_size if median_size > 0 else np.inf
+    similarity = vector @ mean / norms if norms > 0 else 0.0
+    return float(size_ratio), float(similarity)
+
+
 def aggregate(
     updates: Sequence[Update], history: VersionHistory, settings: AggregationSettings
 ) -> tuple[np.ndarray, AggregationReport]:
@@ -259,11 +278,15 @@ def _apply_krum(
 
     result = krum(updates, assumed_attackers)
     for update in result.rejected:
+        size_ratio, similarity = compare_to_kept(update, result.kept)
         logger.info(
-            "krum_rejected: sender=%s, score=%.6g, staleness=%d",
+            "krum_rejected: sender=%s, score=%.6g, staleness=%d, size_ratio=%.2f, "
+            "similarity=%.2f",
             update.peer_id,
             result.scores[update.peer_id],
             version - update.base_version,
+            size_ratio,
+            similarity,
         )
     report.krum_rejected = [u.peer_id for u in result.rejected]
     return result.kept
