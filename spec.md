@@ -229,11 +229,23 @@ class FeatureScoreMessage(BaseModel):
 ---
 
 ## 5. Key algorithms (reference for implementers)
-**Krum (F09).** For n buffered deltas and f assumed attackers, score each delta by the sum of squared Euclidean distances to its n−f−2 nearest neighbours. Keep the lowest-scored delta(s). Krum needs n ≥ 2f+3 deltas **in the buffer at the moment `aggregate()` runs**, not just 2f+3 peers in the network. The system runs **8 peers (2 per laptop), f = 1** (decision D3), so the buffer must hold **n ≥ 5** deltas. Buffer policy (D4): flush at k = 5 deltas. If the T = 30 s timeout fires with fewer than 5, keep waiting until 5 arrive (hard cap 90 s). If it is still under 5 at the cap, skip Krum for that round, use plain averaging and log a `krum_skipped` warning. Log rejected sender IDs.
+**Krum (F09).** For n buffered deltas and f assumed attackers, score each delta by the sum of squared Euclidean distances to its n−f−2 nearest neighbours. Keep the n − f lowest-scored deltas (4 of 5 when f = 1) and reject the other f. Ties break by peer ID. f deltas are therefore rejected every round, even with no attacker: the attack signal is the same peer being rejected repeatedly. Krum needs n ≥ 2f+3 deltas **in the buffer at the moment `aggregate()` runs**, not just 2f+3 peers in the network. The system runs **8 peers (2 per laptop), f = 1** (decision D3), so the buffer must hold **n ≥ 5** deltas. Buffer policy (D4): flush at k = 5 deltas. If the T = 30 s timeout fires with fewer than 5, keep waiting until 5 arrive (hard cap 90 s). If it is still under 5 at the cap, skip Krum for that round, use plain averaging (FedSVD correction still applies) and log a `krum_skipped` warning. Log rejected sender IDs. The buffer holds at most one delta per peer, the newest, so that one attacker cannot send several similar deltas that vouch for each other.
 
 **FedSVD (F08).** For a delta Δw_k trained from version v, compute the global drift Δω = ω_now − ω_v from the version history. Remove the component of Δw_k parallel to Δω and apply only the orthogonal part o_k with step η: ω ← ω + η·o_k, where o_k = Δw_k − (⟨Δw_k, Δω⟩ / ‖Δω‖²)·Δω.
 
 **Zero-drift guard:** if ‖Δω‖ < 1e-12 (the delta is fresh, v = now), set o_k = Δw_k. Never divide by ‖Δω‖ without this check. Order inside `aggregate()`: Krum first, then FedSVD. **Known tradeoff:** Krum runs first so that an attacker can't hide by spoofing an old `base_version`. The cost is that a very stale honest straggler can look like an outlier and get rejected before FedSVD can correct it. Log every rejection with its staleness (now − v). If honest peers are rejected often, lower the maximum allowed staleness and record the change in DECISIONS.md.
+
+**Combining deltas (F08/F09).** Correct every delta Krum kept against the same current weights ω_now, take their equal-weight mean, and apply it once: ω ← ω + η·mean(o_k). The version goes up by 1. `n_samples` is only logged, never used as a weight, because a peer could lie about it to gain influence.
+
+**`aggregate()` interface.** `aggregation.py` works on an internal `Update(peer_id, base_version, vector, n_samples)` with flat NumPy vectors. `peer.py` converts each `DeltaMessage` into an `Update`. `aggregate()` returns the new weights and a report (used, rejected, dropped, invalid and ahead peers), and the caller adds the new version to the history.
+
+**Deltas that cannot be used as they are.** These are checked before Krum:
+
+- Too old (now − v > `max_staleness`, or v is no longer in the history): drop it and log `stale_dropped`. The history must hold `max_staleness` + 1 versions, because it includes the current one.
+- Newer than ours (v > now): we are behind. Treat the delta as fresh, log `peer_ahead` and list the sender in the report.
+- Negative version, NaN/Inf values or wrong size: reject it and log `invalid_update`.
+
+**Open: resync when behind.** `aggregate()` only reports peers that claim a newer version. Never replace our weights with one peer's `/model` just because it claims one: a malicious peer could use that to bypass Krum. The safe rule must be agreed before task 2.5.
 
 **XAI (F10).** Captum IG for the LSTM path (fast, live). SHAP on demand or in the background with a small background set. IG and SHAP attributions are **signed** (positive = pushes toward attack, negative = pushes toward benign). For the AE path, use the **signed residual r_i = x_i − x̂_i**. Rank features by |r_i| and keep the sign to show direction. A positive sign means the feature was higher than normal, and a negative sign means it was lower. For the AE, the sign means above or below normal, **not** toward attack. The sentence template words it that way, for example "Flow duration was much higher than normal". The top 3 features go into the sentence template, tagged with their source (`lstm` or `ae`).
 
@@ -307,7 +319,7 @@ Each step lists its owner, feature ID, estimate in person-days (pd) and a "done 
 | 1.3 | F01 part 1: load GeneratedLabelledFlows CSVs, strip column names, drop NaN/Inf, duplicates, constant columns, map labels, scaler code (values set in 2.2b), 5-tuple-aware split | A | 1.5 | Parquet + `feature_schema.json` produced; zero NaN/Inf |
 | 1.4 | F03 part 1: LSTM module, training loop, `predict()`; propose windowing (D2) | N | 1.5 | Trains on real samples; 1 epoch on Colab logged |
 | 1.5 | F07 part 1: FastAPI peer service (`/health`, `/delta`, `/model`), delta serialization, exchange between 2 processes, then 2 laptops; firewall script; HTTPS certs | G | 1.5 | 2 laptops exchange a delta over the team hotspot |
-| 1.6 | F08: FedSVD projection + unit tests. F09: Krum + unit tests. Version ring buffer. `aggregate(buffer, global, history)` interface | D | 1.5 | Parallel → 0, orthogonal unchanged, random within 1e-6; Krum ignores a ×10 outlier among 8 |
+| 1.6 | F08: FedSVD projection + unit tests. F09: Krum + unit tests. Version ring buffer. `aggregate(updates, history, settings)` interface | D | 1.5 | Parallel → 0, orthogonal unchanged, random within 1e-6; Krum ignores a ×10 outlier among 8 |
 | 1.7 | `halo/selftest.py`: imports, config load, schema round-trip, tiny forward pass | G | in 1.1 | Passes on all 4 laptops |
 
 Decisions to lock: D1 (transport), D2 (windowing), D3 (8 peers, f = 1), D9 (team hotspot/router).

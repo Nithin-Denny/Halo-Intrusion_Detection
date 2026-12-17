@@ -71,8 +71,8 @@ federated:
   local_epochs: null
   step_size: null            # FedSVD eta
   zero_drift_eps: 1.0e-12
-  history_size: null
-  max_staleness: null
+  history_size: 11           # versions kept, current one included: max_staleness + 1
+  max_staleness: 10          # older deltas are dropped
   buffer:                    # D4
     k: null                  # recommended: 5
     timeout_s: null          # recommended: 30
