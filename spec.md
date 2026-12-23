@@ -94,7 +94,7 @@ halo/
 └── notebooks/           # Colab notebooks: baselines, sweeps, pruning (F15)
 ```
 
-Created at run time and git-ignored (not part of the code): `data/` (raw CSVs, processed Parquet, peer shards), `certs/`, `logs/`, `results/`.
+Created at run time and git-ignored (not part of the code): `data/` (processed Parquet, peer shards), `certs/`, `logs/`, `results/`. The one exception is `data/raw/`, which holds the 8 CIC-IDS2017 GeneratedLabelledFlows CSVs, gzipped (`*.csv.gz`) and committed, so a fresh clone has the dataset (rule 8).
 
 ## 4. Data models
 
@@ -282,7 +282,7 @@ Median aggregation means a single malicious peer cannot force a feature in or ou
 **Privacy and security**
 
 7. Raw flow data must never be sent over the network or logged outside `data/`. Only `DeltaMessage`, telemetry and alerts cross process boundaries.
-8. Peer-to-peer traffic uses HTTPS with the self-signed certs in `certs/`. Never commit certs, datasets, model weights or results.
+8. Peer-to-peer traffic uses HTTPS with the self-signed certs in `certs/`. Never commit certs, model weights, results, processed data or peer shards. The only dataset committed is the public CIC-IDS2017 raw CSVs, gzipped in `data/raw/` (see `DECISIONS.md`); never commit them uncompressed or add other datasets without a team decision.
 
 **Windows**
 

@@ -1,5 +1,9 @@
 # Runtime output, never committed (spec.md section 3)
-data/
+# Exception: the gzipped raw CIC-IDS2017 CSVs in data/raw/ (spec.md rule 8).
+data/*
+!data/raw/
+data/raw/*
+!data/raw/*.csv.gz
 certs/
 logs/
 results/

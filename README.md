@@ -37,19 +37,10 @@ The script creates `.venv` and installs the dependencies. It does not yet add th
 
 ### Dataset
 
-HALO uses the CIC-IDS2017 **GeneratedLabelledFlows** CSVs (not `MachineLearningCSV`, which has no IPs or timestamps). The dataset is never committed (spec rule 8), so each laptop downloads it once:
+HALO uses the CIC-IDS2017 **GeneratedLabelledFlows** CSVs (not `MachineLearningCSV`, which has no IPs or timestamps). They come with the clone: `data/raw/` holds all 8 files gzipped (`*.csv.gz`, 269 MB), and the code reads them as they are, so there is nothing to download or extract.
 
-1. Download `GeneratedLabelledFlows.zip` (271 MB) from the [team Google Drive folder](https://drive.google.com/drive/folders/1-ksy6rw5NH6UnNN7XCklNDmI6K0yW0jZ?usp=sharing) into your Downloads folder.
-2. From the repo root, check the download and extract the 8 CSVs into `data/raw/`:
-
-   ```powershell
-   (Get-FileHash "$HOME\Downloads\GeneratedLabelledFlows.zip" -Algorithm SHA256).Hash
-   # must print 7BDBEF286F8893F31C6DB12105FA097FA5C2DCC6733179037A08129D150EA27A
-   New-Item -ItemType Directory -Force data\raw | Out-Null
-   tar -xf "$HOME\Downloads\GeneratedLabelledFlows.zip" -C data\raw --strip-components 1
-   ```
-
-   Use `tar`, not `Expand-Archive`: the folder inside the zip ends in a space, which makes `Expand-Archive` fail. Don't open and save the CSVs in Excel, which changes timestamps and truncates long files.
+- Don't extract plain `.csv` copies into `data/raw/`. The loader stops with an error if it finds both forms of a file, because it would otherwise count every flow twice.
+- Don't commit any other data: processed Parquet, peer shards and anything else in `data/` stay git-ignored.
 
 The original source is the [Canadian Institute for Cybersecurity](https://www.unb.ca/cic/datasets/ids-2017.html). Cite it in any report: I. Sharafaldin, A. H. Lashkari and A. A. Ghorbani, "Toward Generating a New Intrusion Detection Dataset and Intrusion Traffic Characterization", ICISSP 2018.
 
@@ -65,7 +56,7 @@ The original source is the [Canadian Institute for Cybersecurity](https://www.un
 | `DECISIONS.md` | Decision log |
 | `spec.md` | Design, coding rules and task list |
 
-`data/`, `certs/`, `logs/` and `results/` are created at run time and are never committed.
+`data/`, `certs/`, `logs/` and `results/` are created at run time and are never committed, except the gzipped raw dataset in `data/raw/`.
 
 ## Development
 
