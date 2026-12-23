@@ -112,13 +112,29 @@ def clean_flows(raw: pd.DataFrame, pm_before_hour: int) -> pd.DataFrame:
     return flows
 
 
-def load_flows(raw_dir: Path, pm_before_hour: int) -> pd.DataFrame:
-    """Load and clean every CSV under ``raw_dir``, one file at a time."""
-    paths = sorted(raw_dir.rglob("*.csv"))
+def find_raw_files(raw_dir: Path) -> list[Path]:
+    """Return the CSV files under ``raw_dir``, plain or gzipped, sorted by name.
+
+    Raises an error if a file is there both plain and gzipped, because loading
+    both would count every flow twice.
+    """
+    paths: dict[str, list[Path]] = {}
+    for path in [*raw_dir.rglob("*.csv"), *raw_dir.rglob("*.csv.gz")]:
+        paths.setdefault(path.name.removesuffix(".gz"), []).append(path)
     if not paths:
         raise FileNotFoundError(f"No CSV files found under {raw_dir}")
+    twice = sorted(name for name, found in paths.items() if len(found) > 1)
+    if twice:
+        raise ValueError(
+            f"Found both a plain and a gzipped copy of {twice}. Keep one of them."
+        )
+    return [paths[name][0] for name in sorted(paths)]
+
+
+def load_flows(raw_dir: Path, pm_before_hour: int) -> pd.DataFrame:
+    """Load and clean every raw CSV under ``raw_dir``, one file at a time."""
     frames = []
-    for path in paths:
+    for path in find_raw_files(raw_dir):
         logger.info("Loading %s", path.name)
         raw = pd.read_csv(
             path, encoding=_ENCODING, encoding_errors="replace", low_memory=False

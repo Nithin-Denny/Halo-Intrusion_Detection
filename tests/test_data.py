@@ -5,6 +5,8 @@ Planned: valid partitions and F01b determinism (same score vectors give the
 same list and hash).
 """
 
+import gzip
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -183,3 +185,32 @@ def test_prepare_dataset_end_to_end(tmp_path):
 def test_missing_dataset_raises(tmp_path):
     with pytest.raises(FileNotFoundError, match="No CSV files"):
         data.load_flows(tmp_path, PM_BEFORE_HOUR)
+
+
+def test_gzipped_csvs_load_like_plain_ones(tmp_path):
+    plain_dir, gzip_dir = tmp_path / "plain", tmp_path / "gzip"
+    plain_dir.mkdir()
+    gzip_dir.mkdir()
+    raw = make_raw(200)
+    raw.to_csv(plain_dir / "a.csv", index=False, encoding="latin-1")
+    with gzip.open(gzip_dir / "a.csv.gz", "wt", encoding="latin-1", newline="") as f:
+        raw.to_csv(f, index=False)
+
+    plain = data.load_flows(plain_dir, PM_BEFORE_HOUR)
+    gzipped = data.load_flows(gzip_dir, PM_BEFORE_HOUR)
+
+    pd.testing.assert_frame_equal(plain, gzipped)
+
+
+def test_raw_files_are_sorted_by_name_whatever_the_form(tmp_path):
+    for name in ["b.csv", "a.csv.gz", "c.csv.gz"]:
+        (tmp_path / name).touch()
+    found = [path.name for path in data.find_raw_files(tmp_path)]
+    assert found == ["a.csv.gz", "b.csv", "c.csv.gz"]
+
+
+def test_plain_and_gzipped_copy_together_raises(tmp_path):
+    (tmp_path / "a.csv").touch()
+    (tmp_path / "a.csv.gz").touch()
+    with pytest.raises(ValueError, match="both a plain and a gzipped copy"):
+        data.find_raw_files(tmp_path)
